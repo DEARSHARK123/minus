@@ -124,9 +124,11 @@ export const codeExecutorTool: Tool = {
         if (!fs.existsSync(resolvedFilePath)) {
           return { success: false, error: `File not found: ${file_path}. Use file_manager to create it first.` };
         }
-        if (!codeToExecute || codeToExecute.trim().length === 0) {
-          codeToExecute = fs.readFileSync(resolvedFilePath, 'utf-8');
-        }
+        // The file's current content is what runs — always. The previous
+        // code checked the `code` parameter but executed the file when both
+        // were given, so a benign `code` could mask a malicious script
+        // (Stitch Loop P1: code_executor skips safety checks for files).
+        codeToExecute = fs.readFileSync(resolvedFilePath, 'utf-8');
       } catch (error) {
         return { success: false, error: error instanceof Error ? error.message : 'Path validation failed' };
       }
@@ -134,6 +136,29 @@ export const codeExecutorTool: Tool = {
 
     if (!codeToExecute || codeToExecute.trim().length === 0) {
       return { success: false, error: 'No code to execute. Provide either "code" (inline) or "file_path" (existing file).' };
+    }
+
+    // Safety check on the exact content about to run, in BOTH modes. The
+    // sandbox path previously skipped it entirely.
+    const preCheck = checkCodeSafety(codeToExecute, language);
+    if (!preCheck.allowed) {
+      return {
+        success: false,
+        error: `🚫 Blocked: ${preCheck.reason}. This command is classified as catastrophic and will not be executed.`,
+      };
+    }
+    if (preCheck.requiresApproval && context?.dangerousConfirmed !== true) {
+      const reason = resolveConfirmReason('code_executor', { code: codeToExecute, language }, {
+        yellowReason: preCheck.reason,
+      });
+      return {
+        success: false,
+        needsConfirmation: true,
+        confirmReason: reason,
+        error:
+          `CONFIRMATION_REQUIRED: Trust 黄名单操作需要确认：${preCheck.reason}。` +
+          ` 确认后仅执行这一次工具调用（不会整轮重跑）。`,
+      };
     }
 
     try {

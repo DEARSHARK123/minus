@@ -62,6 +62,18 @@ const SENSITIVE_PATH_PATTERNS: RegExp[] = [
 export function sanitizeCommand(command: string): SanitizerResult {
   const isWin = process.platform === 'win32';
 
+  // Unresolvable dynamic command (array/variable/concatenated args): the
+  // content cannot be proven safe, so it needs human approval — never green.
+  if (command.startsWith(DYNAMIC_COMMAND_PREFIX)) {
+    return {
+      allowed: true,
+      riskLevel: 'yellow',
+      reason: '动态构造的命令（数组参数 / 变量 / 拼接），无法静态确认内容',
+      requiresApproval: true,
+      matchedRule: DYNAMIC_COMMAND_PREFIX,
+    };
+  }
+
   for (const rule of CATASTROPHIC_BLACKLIST) {
     if (rule.platform !== 'all' && rule.platform !== (isWin ? 'win32' : 'unix')) continue;
     if (rule.pattern.test(command)) {
@@ -109,10 +121,35 @@ function detectSensitivePathAccess(command: string): boolean {
   return SENSITIVE_PATH_PATTERNS.some(p => p.test(command));
 }
 
+/**
+ * Marker for a command the static extractor cannot resolve to a literal
+ * string (array args without literals, variables, concatenation, template
+ * expressions). sanitizeCommand() treats it as yellow (requires approval)
+ * instead of silently passing it as green — the previous regex-only
+ * extraction missed exactly these cases (Stitch Loop P1).
+ */
+export const DYNAMIC_COMMAND_PREFIX = '__DYNAMIC_COMMAND__:';
+
+function dynamicMarker(call: string): string {
+  return `${DYNAMIC_COMMAND_PREFIX}${call}`;
+}
+
+/** Pull string literals out of an array-argument body, joined as one command. */
+function literalsFromArrayBody(body: string): string | null {
+  const parts: string[] = [];
+  const lit = /['"`]([^'"`]+)['"`]/g;
+  let m;
+  while ((m = lit.exec(body)) !== null) {
+    if (m[1]) parts.push(m[1]);
+  }
+  return parts.length > 0 ? parts.join(' ') : null;
+}
+
 export function extractCommandsFromCode(code: string, language: string): string[] {
   const commands: string[] = [];
 
   if (language === 'python') {
+    // String-literal first argument: subprocess.run("rm -rf x"), os.system("...").
     const subprocessPatterns = [
       /(?:subprocess\.(?:call|run|Popen|check_output|check_call))\s*\(\s*['"`]([^'"`]+)/g,
       /os\.system\s*\(\s*['"`]([^'"`]+)/g,
@@ -123,6 +160,28 @@ export function extractCommandsFromCode(code: string, language: string): string[
       while ((match = pattern.exec(code)) !== null) {
         commands.push(match[1]);
       }
+    }
+    // Array first argument: subprocess.run(["rm", "-rf", path]).
+    const arrayPattern =
+      /subprocess\.(?:call|run|Popen|check_output|check_call)\s*\(\s*\[([^\]]*)\]/g;
+    let am;
+    while ((am = arrayPattern.exec(code)) !== null) {
+      const joined = literalsFromArrayBody(am[1] ?? '');
+      commands.push(joined ?? dynamicMarker('subprocess'));
+    }
+    // Template / f-string / concatenated / variable argument: cannot resolve.
+    const dynamicPattern =
+      /(?:subprocess\.(?:call|run|Popen|check_output|check_call)|os\.system|os\.popen)\s*\(\s*(?:f['"`]|[A-Za-z_$][\w$.]*\s*\+|['"`][^'"`]*['"`]\s*\+)/g;
+    let dm;
+    while ((dm = dynamicPattern.exec(code)) !== null) {
+      commands.push(dynamicMarker('python'));
+    }
+    // Bare variable argument: subprocess.run(cmd) / os.system(cmd).
+    const varPattern =
+      /(?:subprocess\.(?:call|run|Popen|check_output|check_call)|os\.(?:system|popen))\s*\(\s*[A-Za-z_$][\w$.]*\s*\)/g;
+    let vm;
+    while ((vm = varPattern.exec(code)) !== null) {
+      commands.push(dynamicMarker('os.system'));
     }
   }
 
@@ -137,6 +196,28 @@ export function extractCommandsFromCode(code: string, language: string): string[
       while ((match = pattern.exec(code)) !== null) {
         commands.push(match[1]);
       }
+    }
+    // Template literal: exec(`rm -rf ${dir}`).
+    const templatePattern =
+      /(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(\s*`([^`]+)`/g;
+    let tm;
+    while ((tm = templatePattern.exec(code)) !== null) {
+      commands.push(tm[1] ?? dynamicMarker('js'));
+    }
+    // Array form: spawn('rm', ['-rf', path]) / execFile('cmd', [args]).
+    const arrayPattern =
+      /(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(\s*['"`]([^'"`]+)['"`]\s*,\s*\[([^\]]*)\]/g;
+    let jm;
+    while ((jm = arrayPattern.exec(code)) !== null) {
+      const args = literalsFromArrayBody(jm[2] ?? '');
+      commands.push(args ? `${jm[1]} ${args}` : `${jm[1]} ${dynamicMarker('js-args')}`);
+    }
+    // Dynamic first argument: exec(cmd) / spawn(userInput, ...).
+    const dynamicPattern =
+      /(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(\s*(?![`'"\[])([A-Za-z_$][\w$.]*)/g;
+    let dyn;
+    while ((dyn = dynamicPattern.exec(code)) !== null) {
+      commands.push(dynamicMarker('js'));
     }
   }
 

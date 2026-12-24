@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { guardApiRequest } from '@/lib/security/api-guard';
 import {
   appendAiMemories,
   confirmMemoryItem,
@@ -49,6 +50,8 @@ function isAction(v: unknown): v is Action {
 }
 
 export async function POST(request: NextRequest): Promise<Response> {
+  const guardResponse = guardApiRequest(request);
+  if (guardResponse) return guardResponse;
   let body: { action?: string; payload?: Record<string, unknown> };
   try {
     body = await request.json();

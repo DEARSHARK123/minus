@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import os from 'os';
+import { validateProviderBaseUrl } from '@/lib/security/provider-url';
 
 export interface ProviderSecretEntry {
   apiKey?: string;
@@ -53,14 +54,40 @@ export async function writeProviderSecret(
   const prev = current.providers[providerId] || {};
   const next: ProviderSecretEntry = { ...prev };
 
-  if (typeof entry.apiKey === 'string') {
-    const trimmed = entry.apiKey.trim();
-    // Empty string from client means "keep existing key"
+  // SSRF guard (Stitch Loop P1): a new baseUrl is validated (https, host
+  // allowlist, DNS must resolve to public addresses) before anything is
+  // saved. Invalid input throws and nothing is persisted.
+  let baseUrlChanged = false;
+  if (entry.baseUrl !== undefined) {
+    const trimmed = entry.baseUrl.trim();
     if (trimmed.length > 0) {
-      next.apiKey = trimmed;
+      const check = await validateProviderBaseUrl(trimmed, providerId);
+      if (!check.ok) {
+        throw new Error(check.error ?? 'Invalid provider baseUrl');
+      }
+      baseUrlChanged = trimmed !== (prev.baseUrl ?? '').trim();
+      next.baseUrl = trimmed;
+    } else {
+      baseUrlChanged = !!(prev.baseUrl ?? '').trim();
+      delete next.baseUrl;
     }
   }
-  if (entry.baseUrl !== undefined) next.baseUrl = entry.baseUrl.trim();
+
+  if (typeof entry.apiKey === 'string') {
+    const trimmed = entry.apiKey.trim();
+    // Empty string from client means "keep existing key" — unless the
+    // baseUrl changed, in which case the old key must NOT carry over to
+    // the new host (key/baseUrl decoupling).
+    if (trimmed.length > 0) {
+      next.apiKey = trimmed;
+    } else if (baseUrlChanged) {
+      delete next.apiKey;
+    }
+  } else if (baseUrlChanged) {
+    // baseUrl changed without a new key: drop the stored key so it is
+    // never sent to the new host. The user must re-enter it.
+    delete next.apiKey;
+  }
   if (entry.model !== undefined) next.model = entry.model.trim();
 
   current.providers[providerId] = next;

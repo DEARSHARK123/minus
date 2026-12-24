@@ -4,6 +4,9 @@ import * as os from 'os';
 import * as path from 'path';
 import { NextRequest } from 'next/server';
 
+process.env.MINUS_API_TOKEN = 'test-token'; // API guard: handlers require auth
+
+
 vi.mock('@/lib/llm/client', () => ({
   callLLM: vi.fn(async (messages: Array<{ role: string; content: string }>) => {
     const system = messages[0]?.content || '';
@@ -43,7 +46,7 @@ async function tempDataPath(): Promise<string> {
 function post(body: unknown): NextRequest {
   return new NextRequest('http://localhost/api/learning', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer test-token' },
     body: JSON.stringify(body),
   });
 }

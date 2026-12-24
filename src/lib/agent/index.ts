@@ -22,7 +22,6 @@ export type {
   AutonomyCategory,
   AutonomyGrant,
   EffectivePolicy,
-  ClientPolicyClaim,
   RedLineOp,
   SafetyAuditEntry,
 } from './action-policy';

@@ -89,9 +89,8 @@ describe('action-policy', () => {
         },
       });
 
-      const eff = resolveEffectivePolicy({
-        approvalPolicy: 'full_auto',
-      });
+      // P0-1: resolve takes no client claim anymore — the server store decides.
+      const eff = resolveEffectivePolicy();
 
       expect(eff.approvalPolicy).toBe('supervised');
       expect(eff.executionMode).toBe('sandbox');
@@ -101,38 +100,32 @@ describe('action-policy', () => {
   });
 
   describe('forge full_auto rejected', () => {
-    it('rejects client full_auto without server grant', () => {
+    it('empty server store resolves to supervised (no client claim can raise it)', () => {
       // server empty
       const store = readServerSafetyStore();
       expect(store.grant).toBeNull();
 
-      const eff = resolveEffectivePolicy({
-        approvalPolicy: 'full_auto',
-        executionEnvironment: 'local',
-        autonomyGrant: {
-          allowedCategories: ['web_search', 'code_run', 'artifacts_write', 'package_install'],
-          expiresAt: new Date(Date.now() + 3600_000).toISOString(),
-          approvedBy: 'user',
-        },
-      });
+      // P0-1: there is no client-claim parameter anymore. A forged
+      // full_auto + grant sent by a client is stripped by the route and
+      // can never reach this function.
+      const eff = resolveEffectivePolicy();
 
       expect(eff.approvalPolicy).toBe('supervised');
       expect(eff.toolsAllowed).toBe(true);
       expect(eff.autoApprovedCategories).toEqual([]);
-      expect(eff.downgradeReason).toMatch(/无有效授权|拒绝/);
+      expect(eff.dangerousConfirmed).toBe(false);
     });
 
-    it('rejects client bounded_auto without server grant', () => {
-      const eff = resolveEffectivePolicy({
+    it('elevated store policy without a grant downgrades to supervised', () => {
+      writeServerSafetyStore({
         approvalPolicy: 'bounded_auto',
-        autonomyGrant: {
-          allowedCategories: ['web_search'],
-          expiresAt: new Date(Date.now() + 3600_000).toISOString(),
-          approvedBy: 'user',
-        },
+        executionEnvironment: 'sandbox',
+        grant: null,
       });
+      const eff = resolveEffectivePolicy();
       expect(eff.approvalPolicy).toBe('supervised');
       expect(eff.autoApprovedCategories).toEqual([]);
+      expect(eff.downgradeReason).toBeTruthy();
     });
 
     it('honors full_auto when server grant is valid', () => {
@@ -147,9 +140,7 @@ describe('action-policy', () => {
         },
       });
 
-      const eff = resolveEffectivePolicy({
-        approvalPolicy: 'full_auto',
-      });
+      const eff = resolveEffectivePolicy();
 
       expect(eff.approvalPolicy).toBe('full_auto');
       expect(eff.executionEnvironment).toBe('local');
@@ -158,15 +149,43 @@ describe('action-policy', () => {
         expect.arrayContaining(['web_search', 'code_run']),
       );
       expect(eff.toolsAllowed).toBe(true);
+      expect(eff.dangerousConfirmed).toBe(true);
+    });
+
+    it('per-chat ceiling only tightens, never raises', () => {
+      const expiresAt = new Date(Date.now() + 3600_000).toISOString();
+      writeServerSafetyStore({
+        approvalPolicy: 'full_auto',
+        executionEnvironment: 'local',
+        grant: {
+          allowedCategories: ['web_search', 'code_run'],
+          expiresAt,
+          approvedBy: 'user',
+        },
+      });
+
+      const eff = resolveEffectivePolicy({ chatCeiling: 'supervised' });
+
+      expect(eff.approvalPolicy).toBe('supervised');
+      expect(eff.executionEnvironment).toBe('sandbox');
+      expect(eff.grant).toBeNull();
+      expect(eff.autoApprovedCategories).toEqual([]);
+      expect(eff.downgradeReason).toBeTruthy();
     });
   });
 
   describe('chat_only blocks tools', () => {
     it('toolsAllowed false for chat_only', () => {
-      const eff = resolveEffectivePolicy({ approvalPolicy: 'chat_only' });
+      writeServerSafetyStore({
+        approvalPolicy: 'chat_only',
+        executionEnvironment: 'sandbox',
+        grant: null,
+      });
+      const eff = resolveEffectivePolicy();
       expect(eff.approvalPolicy).toBe('chat_only');
       expect(eff.toolsAllowed).toBe(false);
       expect(eff.executionMode).toBe('sandbox');
+      expect(eff.dangerousConfirmed).toBe(false);
     });
   });
 

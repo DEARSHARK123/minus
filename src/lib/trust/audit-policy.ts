@@ -52,12 +52,7 @@ export function compactAuditFile(filePath: string): void {
   }
 }
 
-export function clearAuditFile(filePath: string): void {
-  try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, '', 'utf8');
-  } catch {
-    // Caller reports best-effort status.
-  }
-}
+// Audit logs are append-only. There is intentionally no clear/delete
+// helper: retention/compaction (compactAuditFile) only drops entries
+// older than the configured retention window.
 

@@ -1,5 +1,6 @@
 'use client';
 
+import { apiFetch } from '@/lib/client/api-fetch';
 import { useEffect, useRef } from 'react';
 import { useChatStore } from '@/store/chat-store';
 import { useSettingsStore } from '@/store/settings-store';
@@ -46,7 +47,7 @@ export function AutomationRuntime() {
       if (runningRef.current || document.visibilityState === 'hidden') return;
       runningRef.current = true;
       try {
-        await fetch('/api/settings/automations', {
+        await apiFetch('/api/settings/automations', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

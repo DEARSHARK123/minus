@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { guardApiRequest } from '@/lib/security/api-guard';
 import type { LLMMessage } from '@/lib/llm/client';
 import { streamChatCompletions } from '@/lib/llm/stream';
 import {
@@ -79,6 +80,8 @@ function resolveScene(body: ChatRequestBody): SceneContext {
 }
 
 export async function POST(request: NextRequest): Promise<Response> {
+  const guardResponse = guardApiRequest(request);
+  if (guardResponse) return guardResponse;
   let body: ChatRequestBody;
   try {
     body = await request.json();

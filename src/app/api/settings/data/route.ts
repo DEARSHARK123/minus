@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
+import { guardApiRequest } from '@/lib/security/api-guard';
 import { LearningRepository } from '@/lib/learning/repository';
 import {
   readLearnerMemory,
@@ -33,7 +34,9 @@ function rollbackPath(token: string): string {
 }
 
 /** Export server-owned local data. Browser-owned chat/settings are added client-side. */
-export async function GET(): Promise<Response> {
+export async function GET(request: NextRequest): Promise<Response> {
+  const guardResponse = guardApiRequest(request);
+  if (guardResponse) return guardResponse;
   try {
     const repository = new LearningRepository();
     const [learning, memory, configuration] = await Promise.all([
@@ -60,6 +63,8 @@ export async function GET(): Promise<Response> {
 
 /** Restore server-owned data after validating the complete package first. */
 export async function POST(request: NextRequest): Promise<Response> {
+  const guardResponse = guardApiRequest(request);
+  if (guardResponse) return guardResponse;
   let body: {
     action?: string;
     data?: { schemaVersion?: number; learning?: unknown; memory?: unknown; configuration?: unknown };

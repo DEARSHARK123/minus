@@ -24,21 +24,31 @@ function getRunner(language: string): { command: string; args: string[]; fileExt
 }
 
 export function checkCodeSafety(code: string, language: string): SanitizerResult {
+  // Worst verdict wins. The previous version discarded yellow verdicts from
+  // inline commands (it only returned red) — a yellow command silently
+  // became green (Stitch Loop P1: trust mode drops yellow checks).
+  let worstYellow: SanitizerResult | null = null;
+
   const inlineCommands = extractCommandsFromCode(code, language);
   for (const cmd of inlineCommands) {
     const result = sanitizeCommand(cmd);
-    if (!result.allowed) return result;
+    if (!result.allowed) return result; // red: block immediately
+    if (result.riskLevel === 'yellow' && !worstYellow) {
+      worstYellow = result;
+    }
   }
 
   const codePatterns = [
     { pattern: /process\.env/, reason: 'Accessing environment variables', risk: 'yellow' as const },
     { pattern: /require\s*\(\s*['"]child_process['"]\s*\)/, reason: 'Spawning child processes', risk: 'yellow' as const },
     { pattern: /\bexecSync\s*\(/, reason: 'Synchronous command execution', risk: 'yellow' as const },
+    { pattern: /\bsubprocess\b/, reason: 'Spawning subprocesses', risk: 'yellow' as const },
+    { pattern: /\bos\.system\s*\(/, reason: 'Shell command execution', risk: 'yellow' as const },
   ];
 
   for (const { pattern, reason, risk } of codePatterns) {
-    if (pattern.test(code)) {
-      return {
+    if (pattern.test(code) && !worstYellow) {
+      worstYellow = {
         allowed: true,
         riskLevel: risk,
         reason,
@@ -48,6 +58,7 @@ export function checkCodeSafety(code: string, language: string): SanitizerResult
     }
   }
 
+  if (worstYellow) return worstYellow;
   return { allowed: true, riskLevel: 'green', requiresApproval: false };
 }
 

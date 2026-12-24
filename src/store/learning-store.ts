@@ -1,3 +1,4 @@
+import { apiFetch } from '@/lib/client/api-fetch';
 import { create } from 'zustand';
 import type {
   ApiResponse,
@@ -111,7 +112,7 @@ async function learningApi<T>(
   action: string,
   payload?: Record<string, unknown>,
 ): Promise<T> {
-  const res = await fetch('/api/learning', {
+  const res = await apiFetch('/api/learning', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, payload }),
@@ -136,7 +137,7 @@ function dispatchLearningAutomationEvent(input: {
   courseId: string;
   eventId: string;
 }): void {
-  void fetch('/api/settings/automations', {
+  void apiFetch('/api/settings/automations', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'runDue', context: { event: input } }),

@@ -1,17 +1,20 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest } from 'next/server';
+
+process.env.MINUS_API_TOKEN = 'test-token'; // API guard: handlers require auth
+
 import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
 function get(url: string): NextRequest {
-  return new NextRequest(url, { method: 'GET' });
+  return new NextRequest(url, { method: 'GET', headers: { 'Authorization': 'Bearer test-token' } });
 }
 
 function post(body: unknown): NextRequest {
   return new NextRequest('http://localhost/api/chat/threads', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer test-token' },
     body: JSON.stringify(body),
   });
 }
@@ -19,6 +22,7 @@ function post(body: unknown): NextRequest {
 function del(id: string): NextRequest {
   return new NextRequest(`http://localhost/api/chat/threads?id=${id}`, {
     method: 'DELETE',
+    headers: { 'Authorization': 'Bearer test-token' },
   });
 }
 

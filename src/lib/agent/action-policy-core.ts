@@ -73,15 +73,24 @@ export const POLICY_LABELS: Record<ApprovalPolicy, string> = {
   full_auto: '本机完全自主',
 };
 
-export interface ClientPolicyClaim {
-  approvalPolicy?: ApprovalPolicy;
-  executionEnvironment?: ExecutionEnvironment;
-  autonomyGrant?: AutonomyGrant | null;
-  /** Legacy binary mode — mapped when new fields absent. */
-  requestedExecutionMode?: 'sandbox' | 'trust';
-  trustConfirmed?: boolean;
-  /** Explicit user HITL for this run (supervised path). */
-  dangerousConfirmed?: boolean;
+/**
+ * Restrictiveness order, least → most permissive. Monotone tightening only:
+ * an effective policy may move DOWN this ladder (toward chat_only) but never
+ * up unless the server store itself says so. Client input can never raise it.
+ */
+export const POLICY_RANK: Record<ApprovalPolicy, number> = {
+  chat_only: 0,
+  supervised: 1,
+  bounded_auto: 2,
+  full_auto: 3,
+};
+
+/** The more restrictive of two policies (lower rank wins). */
+export function tightenPolicy(
+  a: ApprovalPolicy,
+  b: ApprovalPolicy,
+): ApprovalPolicy {
+  return POLICY_RANK[a] <= POLICY_RANK[b] ? a : b;
 }
 
 export interface EffectivePolicy {
@@ -117,7 +126,6 @@ export type SafetyAuditKind =
   | 'hitl_resume'
   | 'hitl_cancel'
   | 'hitl_answer'
-  | 'audit_cleared'
   | 'automation_run'
   | 'configuration_change';
 
@@ -275,6 +283,23 @@ export function detectRedLines(
   }
 
   return hits;
+}
+
+/**
+ * Server-side category approval check (Stitch Loop P0-1): is this tool call
+ * covered by the policy's auto-approved categories? The category is derived
+ * from the server-held tool name + parameters — never from a client claim —
+ * and red-line ops are never approved.
+ */
+export function isCategoryApproved(
+  policy: EffectivePolicy,
+  toolName: string,
+  params?: Record<string, unknown>,
+): boolean {
+  if (detectRedLines(toolName, params).length > 0) return false;
+  const cat = categoryForTool(toolName, params);
+  if (!cat) return false;
+  return policy.autoApprovedCategories.includes(cat);
 }
 
 /**

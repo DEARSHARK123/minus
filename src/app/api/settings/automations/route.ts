@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { guardApiRequest } from '@/lib/security/api-guard';
 import { runAutomation, runDueAutomations } from '@/lib/automation/scheduler';
 
 export const runtime = 'nodejs';
 
 export async function POST(request: NextRequest) {
+  const guardResponse = guardApiRequest(request);
+  if (guardResponse) return guardResponse;
   try {
     const body = (await request.json()) as {
       action?: 'runDue' | 'runOne';

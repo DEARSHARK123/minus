@@ -1,5 +1,6 @@
 'use client';
 
+import { apiFetch } from '@/lib/client/api-fetch';
 import { useState, useRef, useEffect } from 'react';
 import { Paperclip, Send, ChevronDown, Loader2 } from 'lucide-react';
 import { PlaybookSelector } from '../playbook/playbook-selector';
@@ -25,7 +26,7 @@ export function ChatInput({ onSend, disabled, initialPrompt, onPlaybookSelect }:
 
   useEffect(() => {
     let cancelled = false;
-    fetch('/api/settings/customization')
+    apiFetch('/api/settings/customization')
       .then((response) => response.json())
       .then((json) => {
         if (cancelled || !json.success || !Array.isArray(json.data?.playbooks)) return;

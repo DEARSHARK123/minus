@@ -1,18 +1,15 @@
 import { NextRequest } from 'next/server';
+import type { ApprovalPolicy } from '@/lib/agent/action-policy-core';
 import { runAgentLoop, resumeAgentLoop, cancelHitl } from '@/lib/agent/loop';
 import { resolveProviderConfig, missingApiKeyError } from '@/lib/config/server-env';
 import type { ResolvedProviderConfig } from '@/lib/config/server-env';
 import type { Message } from '@/types/agent';
 import {
   resolveEffectivePolicy,
-  isApprovalPolicy,
-  isExecutionEnvironment,
-  normalizeGrant,
-  type ApprovalPolicy,
-  type ExecutionEnvironment,
-  type AutonomyGrant,
   writeSafetyAudit,
 } from '@/lib/agent/action-policy';
+import { readChatSession } from '@/lib/agent/chat-session';
+import { guardApiRequest } from '@/lib/security/api-guard';
 import {
   buildPauseState,
   savePauseState,
@@ -51,21 +48,18 @@ type AgentBody = {
   userName?: string;
   systemPrompt?: string;
   chatId?: string;
-  /** Only honored when trustConfirmed === true; default remains sandbox. */
-  requestedExecutionMode?: 'sandbox' | 'trust';
-  trustConfirmed?: boolean;
   /**
-   * User confirmed dangerous tool HITL for this run / resume once.
-   * Must not be set merely because trust was elevated.
+   * Intent only: ask the server to start the trust-elevation HITL flow.
+   * It never grants trust by itself — elevation happens only after the
+   * user confirms the server-issued trust_elevation pause. Default sandbox.
    */
-  dangerousConfirmed?: boolean;
-  /** Client claim — server re-validates against grant store. */
-  approvalPolicy?: ApprovalPolicy;
-  executionEnvironment?: ExecutionEnvironment;
-  autonomyGrant?: AutonomyGrant | null;
-  sessionCategoryApprovals?: Array<
-    'web_search' | 'code_run' | 'artifacts_write' | 'package_install'
-  >;
+  requestTrustElevation?: boolean;
+  // NOTE (Stitch Loop P0-1): the following client fields are NOT accepted
+  // anymore and are stripped + audited below if present: approvalPolicy,
+  // executionEnvironment, autonomyGrant, requestedExecutionMode,
+  // trustConfirmed, dangerousConfirmed, sessionCategoryApprovals, chat_only,
+  // danger_mode, trust_mode, approve_category. Policy comes only from the
+  // server safety store; HITL approval only from a server-issued pause.
 };
 
 function sseResponse(
@@ -185,7 +179,26 @@ function bindLoopCallbacks(
   };
 }
 
+/** Client-supplied policy fields (Stitch Loop P0-1). Presence is audited; values are ignored. */
+const STRIPPED_CLIENT_POLICY_FIELDS = [
+  'approvalPolicy',
+  'executionEnvironment',
+  'autonomyGrant',
+  'requestedExecutionMode',
+  'trustConfirmed',
+  'dangerousConfirmed',
+  'sessionCategoryApprovals',
+  'chat_only',
+  'danger_mode',
+  'trust_mode',
+  'approve_category',
+] as const;
+
 export async function POST(request: NextRequest) {
+  // Central API guard (auth + Origin + Sec-Fetch-Site + Content-Type + CSRF).
+  const guardResponse = guardApiRequest(request);
+  if (guardResponse) return guardResponse;
+
   let body: AgentBody;
 
   try {
@@ -194,6 +207,19 @@ export async function POST(request: NextRequest) {
     return new Response(JSON.stringify({ error: 'Invalid JSON body' }), {
       status: 400,
       headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  // Strip client policy claims: policy is server-side only. Log when a
+  // client still sends them (e.g. an outdated client or a forgery attempt).
+  const stripped = STRIPPED_CLIENT_POLICY_FIELDS.filter(
+    (field) => (body as Record<string, unknown>)[field] !== undefined,
+  );
+  if (stripped.length > 0) {
+    writeSafetyAudit({
+      kind: 'forge_rejected',
+      detail: `忽略客户端策略字段：${stripped.join(', ')}。策略仅由服务端决定。`,
+      approvalPolicy: 'supervised',
     });
   }
 
@@ -246,24 +272,19 @@ export async function POST(request: NextRequest) {
     userName,
     systemPrompt,
     chatId,
-    requestedExecutionMode,
-    trustConfirmed,
-    dangerousConfirmed,
-    approvalPolicy: claimPolicy,
-    executionEnvironment: claimEnv,
-    autonomyGrant: claimGrant,
-    sessionCategoryApprovals,
+    requestTrustElevation,
   } = body;
 
+  // Server-only policy: the safety store (settings UI) + the server-held
+  // per-chat ceiling. No client input can raise the policy (monotone
+  // tightening: chat_only < supervised < bounded_auto < full_auto).
+  const chatSession = readChatSession(chatId || 'default');
   const effective = resolveEffectivePolicy({
-    approvalPolicy: isApprovalPolicy(claimPolicy) ? claimPolicy : undefined,
-    executionEnvironment: isExecutionEnvironment(claimEnv) ? claimEnv : undefined,
-    autonomyGrant: normalizeGrant(claimGrant),
-    requestedExecutionMode,
-    trustConfirmed,
-    // Only for run path; resume uses skipHitlGate + explicit decision
-    dangerousConfirmed: action === 'run' ? dangerousConfirmed : false,
+    chatCeiling: chatSession.policyCeiling,
   });
+  // Category approvals come from the server-held chat session (persisted
+  // when the user approves a category through HITL), never from the client.
+  const sessionCategoryApprovals = chatSession.approvedCategories;
 
   const executionMode = effective.executionMode;
   const workspacePath = process.env.MINUS_WORKSPACE || process.cwd();
@@ -396,9 +417,13 @@ export async function POST(request: NextRequest) {
         return;
       }
 
+      // Trust is a server-side elevation only: either the server store
+      // already authorizes local execution, or the user explicitly asked
+      // for elevation (requestTrustElevation intent) and will confirm the
+      // server-issued trust_elevation pause below. A client can never
+      // assert trustConfirmed / local environment directly.
       const wantsLocal =
-        requestedExecutionMode === 'trust' ||
-        claimEnv === 'local' ||
+        requestTrustElevation === true ||
         effective.executionEnvironment === 'local';
       const autoLocal =
         effective.approvalPolicy === 'full_auto' &&
@@ -409,7 +434,6 @@ export async function POST(request: NextRequest) {
       if (
         wantsLocal &&
         !autoLocal &&
-        trustConfirmed !== true &&
         effective.executionEnvironment !== 'local'
       ) {
         const pause = buildPauseState({
@@ -494,92 +518,9 @@ export async function POST(request: NextRequest) {
         return;
       }
 
-      if (
-        requestedExecutionMode === 'trust' &&
-        trustConfirmed !== true &&
-        !autoLocal &&
-        effective.approvalPolicy === 'supervised'
-      ) {
-        const pause = buildPauseState({
-          toolCallId: 'trust_elevation',
-          toolName: 'execution_mode',
-          parameters: { requestedExecutionMode: 'trust' },
-          confirmReason: 'trust_elevation',
-          llmMessages: [],
-          agentMessages: parsedHistory,
-          toolCalls: [],
-          plan: [],
-          artifacts: [],
-          iteration: 0,
-          chatId: chatId || 'default',
-          userMessage,
-          pendingTool: {
-            id: 'trust_elevation',
-            type: 'function',
-            function: {
-              name: 'execution_mode',
-              arguments: JSON.stringify({ requestedExecutionMode: 'trust' }),
-            },
-          },
-          completedToolResults: [],
-          executionMode: 'sandbox',
-          approvalPolicy: effective.approvalPolicy,
-          autoApprovedCategories: effective.autoApprovedCategories,
-          sessionCategoryApprovals: sessionCategoryApprovals || [],
-          trustConfirmed: false,
-          approvedToolCallIds: [],
-          workspacePath,
-          provider: {
-            apiKey: resolved.apiKey,
-            baseUrl: resolved.baseUrl,
-            model: resolved.model,
-            providerId: resolved.providerId,
-            providerName,
-            temperature,
-            maxTokens,
-            userName,
-            systemPrompt,
-            activePlaybookId,
-          },
-          maxSteps: 10,
-        });
-        savePauseState(pause);
-        writeHitlAudit({
-          kind: 'hitl_pause',
-          detail: '等待确认本机权限提升（supervised）',
-          confirmReason: 'trust_elevation',
-          resumeToken: pause.resumeToken,
-        });
-        send({
-          type: 'pending_tool_confirm',
-          pending: {
-            toolCallId: 'trust_elevation',
-            toolName: 'execution_mode',
-            parameters: { requestedExecutionMode: 'trust' },
-            confirmReason: 'trust_elevation',
-            reasonLabel: CONFIRM_REASON_LABELS.trust_elevation,
-            riskLabel: confirmReasonRiskLabel('trust_elevation'),
-            whatChanges: describeWhatChanges(
-              'execution_mode',
-              { requestedExecutionMode: 'trust' },
-              'trust_elevation',
-            ),
-            resumeToken: pause.resumeToken,
-            content:
-              '请求 trust 本机更高权限。默认 sandbox；确认后才升权（不会自动批准全部危险工具）。',
-          },
-        });
-        send({
-          type: 'waiting_confirm',
-          resumeToken: pause.resumeToken,
-          toolCallId: 'trust_elevation',
-          toolName: 'execution_mode',
-          confirmReason: 'trust_elevation',
-        });
-        send({ type: 'complete', status: 'waiting_confirm', messageCount: 0 });
-        controller.close();
-        return;
-      }
+      // NOTE: the former second trust-elevation branch (supervised-only) was
+      // removed: the branch above already pauses for every trust-elevation
+      // request that is not covered by a server grant.
 
       if (effective.downgradeReason) {
         send({
@@ -602,11 +543,15 @@ export async function POST(request: NextRequest) {
           activePlaybookId,
           chatId: chatId || 'default',
           executionMode,
-          // Do NOT pass global dangerousConfirmed from trust; only explicit client flag for this run
-          dangerousConfirmed: dangerousConfirmed === true,
+          // Run path never self-asserts dangerousConfirmed: a dangerous tool
+          // runs only after a server-side HITL approval (resumeToken pause),
+          // which the loop applies per-call. Client dangerousConfirmed is
+          // stripped above and never reaches here.
+          dangerousConfirmed: false,
           autoApprovedCategories: effective.autoApprovedCategories,
           sessionCategoryApprovals: sessionCategoryApprovals || [],
-          trustConfirmed: trustConfirmed === true || executionMode === 'trust',
+          // Trust here reflects the server-resolved execution mode only.
+          trustConfirmed: executionMode === 'trust',
           approvalPolicy: effective.approvalPolicy,
           workspacePath,
           apiKey: resolved.apiKey,

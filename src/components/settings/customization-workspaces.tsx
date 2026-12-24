@@ -1,5 +1,6 @@
 'use client';
 
+import { apiFetch } from '@/lib/client/api-fetch';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
@@ -63,14 +64,14 @@ const WEEKDAYS = [
 ] as const;
 
 async function loadCustomization(): Promise<CustomizationPayload> {
-  const response = await fetch('/api/settings/customization', { cache: 'no-store' });
+  const response = await apiFetch('/api/settings/customization', { cache: 'no-store' });
   const json = await response.json();
   if (!response.ok || !json.success) throw new Error(json.error || '加载配置失败');
   return json.data as CustomizationPayload;
 }
 
 async function updateCustomization(action: string, data?: unknown, id?: string) {
-  const response = await fetch('/api/settings/customization', {
+  const response = await apiFetch('/api/settings/customization', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, data, id }),
@@ -377,7 +378,7 @@ export function AutomationsWorkspace() {
     if (!selected) return;
     setBusy(true);
     try {
-      const response = await fetch('/api/settings/automations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'runOne', automationId: selected.id, context: { transcript: [] } }) });
+      const response = await apiFetch('/api/settings/automations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'runOne', automationId: selected.id, context: { transcript: [] } }) });
       const json = await response.json();
       if (!response.ok || !json.success) throw new Error(json.error || '运行失败');
       setMessage(json.data.message || `运行状态：${json.data.status}`);
@@ -440,11 +441,10 @@ export function AuditWorkspace({ refreshKey }: { refreshKey?: string }) {
   const [rows, setRows] = useState<AuditRow[]>([]);
   const [query, setQuery] = useState('');
   const [message, setMessage] = useState<string | null>(null);
-  const [confirmClear, setConfirmClear] = useState(false);
 
   const reload = useCallback(async () => {
     try {
-      const [custom, safetyResponse] = await Promise.all([loadCustomization(), fetch('/api/settings/safety', { cache: 'no-store' })]);
+      const [custom, safetyResponse] = await Promise.all([loadCustomization(), apiFetch('/api/settings/safety', { cache: 'no-store' })]);
       const safety = await safetyResponse.json();
       if (!safetyResponse.ok || !safety.success) throw new Error(safety.error || '加载审计失败');
       setPolicy(custom.config.auditPolicy);
@@ -478,18 +478,10 @@ export function AuditWorkspace({ refreshKey }: { refreshKey?: string }) {
     anchor.click();
     URL.revokeObjectURL(url);
   };
-  const clear = async () => {
-    const response = await fetch('/api/settings/safety', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'clearAudit' }) });
-    const json = await response.json();
-    if (!response.ok || !json.success) { setMessage(json.error || '清理失败'); return; }
-    setConfirmClear(false);
-    setMessage('审计日志已清理，并记录了本次清理事件。');
-    await reload();
-  };
 
   return <div className="space-y-4" data-testid="audit-workspace">
     <section className="space-y-3"><div className="flex items-center gap-2"><Shield size={16} aria-hidden /><h3 className="font-zh text-base font-bold">审计策略</h3></div>{policy && <div className="grid gap-3 sm:grid-cols-2"><label className="space-y-1"><span className="font-zh text-xs font-bold">保留天数</span><input type="number" min={1} max={3650} value={policy.retentionDays ?? 3650} onChange={(event) => setPolicy({ ...policy, retentionDays: Number(event.target.value) || 90 })} className="w-full rounded-lg border border-[var(--border-20)] bg-transparent px-3 py-2 font-tech text-sm" /></label><label className="space-y-1"><span className="font-zh text-xs font-bold">脱敏级别</span><select value={policy.redactLevel} onChange={(event) => setPolicy({ ...policy, redactLevel: event.target.value as 'standard' | 'strict' })} className="w-full rounded-lg border border-[var(--border-20)] bg-[var(--surface)] px-3 py-2 font-zh text-sm"><option value="standard">标准</option><option value="strict">严格</option></select></label><label className="space-y-1"><span className="font-zh text-xs font-bold">最大文件 MB</span><input type="number" min={1} max={100} value={Math.round(policy.maxFileBytes / 1024 / 1024)} onChange={(event) => setPolicy({ ...policy, maxFileBytes: Math.max(1, Number(event.target.value) || 5) * 1024 * 1024 })} className="w-full rounded-lg border border-[var(--border-20)] bg-transparent px-3 py-2 font-tech text-sm" /></label><label className="space-y-1"><span className="font-zh text-xs font-bold">只读联网</span><select value={networkAccess} onChange={(event) => setNetworkAccess(event.target.value as 'allow' | 'ask' | 'off')} className="w-full rounded-lg border border-[var(--border-20)] bg-[var(--surface)] px-3 py-2 font-zh text-sm"><option value="allow">允许</option><option value="ask">每次询问</option><option value="off">禁止</option></select></label><label className="space-y-1 sm:col-span-2"><span className="font-zh text-xs font-bold">附加记录类别（逗号分隔）</span><input value={policy.optionalKinds.join(', ')} onChange={(event) => setPolicy({ ...policy, optionalKinds: event.target.value.split(',').map((value) => value.trim()).filter(Boolean).slice(0, 100) })} placeholder="automation_run, trust_execution" className="w-full rounded-lg border border-[var(--border-20)] bg-transparent px-3 py-2 font-mono text-xs" /></label></div>}<p className="flex items-center gap-1.5 font-zh text-[11px] text-[var(--text-muted)]"><Lock size={12} aria-hidden />授权变更、红线拦截和日志清理始终记录。</p><div className="flex justify-end"><button type="button" onClick={() => void save()} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--user-bubble-bg)] px-4 py-2 font-zh text-xs font-bold text-[var(--user-bubble-text)]"><Save size={14} aria-hidden />保存策略</button></div></section>
-    <section className="space-y-3 border-t border-[var(--border-20)] pt-4"><div className="flex flex-wrap items-center justify-between gap-2"><label className="relative min-w-0 flex-1"><Search size={14} className="absolute left-3 top-2.5 text-[var(--text-muted)]" aria-hidden /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索事件或详情" className="w-full rounded-lg border border-[var(--border-20)] bg-transparent py-2 pl-9 pr-3 font-zh text-xs" /></label><button type="button" onClick={exportRows} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 py-2 font-zh text-xs"><Download size={14} aria-hidden />导出</button></div><ul className="max-h-[38vh] overflow-y-auto rounded-lg border border-[var(--border-20)] divide-y divide-[var(--border-20)]">{filtered.map((row, index) => <li key={`${row.timestamp}-${index}`} className="px-3 py-2"><p className="font-tech text-[10px] text-[var(--text-muted)]">{new Date(row.timestamp).toLocaleString()} · {row.kind}</p><p className="mt-0.5 font-zh text-xs text-[var(--text-secondary)]">{row.detail}</p></li>)}{filtered.length === 0 && <li className="p-4 font-zh text-xs text-[var(--text-muted)]">暂无匹配记录</li>}</ul>{confirmClear ? <div className="flex items-center justify-end gap-2 rounded-lg bg-red-50 p-3"><p className="mr-auto font-zh text-xs text-red-800">清理全部现有日志？该动作会留下新的清理记录。</p><button type="button" onClick={() => setConfirmClear(false)} className="px-3 py-1.5 font-zh text-xs">取消</button><button type="button" onClick={() => void clear()} className="rounded bg-red-700 px-3 py-1.5 font-zh text-xs font-bold text-white">确认清理</button></div> : <div className="flex justify-end"><button type="button" onClick={() => setConfirmClear(true)} className="inline-flex items-center gap-1.5 px-3 py-2 font-zh text-xs text-red-700"><Trash2 size={14} aria-hidden />清理日志</button></div>}</section>
+    <section className="space-y-3 border-t border-[var(--border-20)] pt-4"><div className="flex flex-wrap items-center justify-between gap-2"><label className="relative min-w-0 flex-1"><Search size={14} className="absolute left-3 top-2.5 text-[var(--text-muted)]" aria-hidden /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索事件或详情" className="w-full rounded-lg border border-[var(--border-20)] bg-transparent py-2 pl-9 pr-3 font-zh text-xs" /></label><button type="button" onClick={exportRows} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 py-2 font-zh text-xs"><Download size={14} aria-hidden />导出</button></div><ul className="max-h-[38vh] overflow-y-auto rounded-lg border border-[var(--border-20)] divide-y divide-[var(--border-20)]">{filtered.map((row, index) => <li key={`${row.timestamp}-${index}`} className="px-3 py-2"><p className="font-tech text-[10px] text-[var(--text-muted)]">{new Date(row.timestamp).toLocaleString()} · {row.kind}</p><p className="mt-0.5 font-zh text-xs text-[var(--text-secondary)]">{row.detail}</p></li>)}{filtered.length === 0 && <li className="p-4 font-zh text-xs text-[var(--text-muted)]">暂无匹配记录</li>}</ul><p className="flex items-center gap-1.5 font-zh text-[11px] text-[var(--text-muted)]"><Lock size={12} aria-hidden />审计日志为只追加记录，不可通过界面清理；保留时长由上方审计策略控制。</p></section>
     <StatusLine message={message} />
   </div>;
 }

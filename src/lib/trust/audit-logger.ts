@@ -3,7 +3,6 @@ import path from 'path';
 import type { AuditEntry } from './types';
 import {
   auditLogsDir,
-  clearAuditFile,
   compactAuditFile,
   redactAuditDetail,
 } from './audit-policy';
@@ -38,10 +37,6 @@ export function writeAuditEntry(entry: AuditEntry): void {
   } catch (error) {
     console.warn('[AuditLogger] Failed to write audit entry:', error);
   }
-}
-
-export function clearAuditEntries(): void {
-  clearAuditFile(AUDIT_FILE);
 }
 
 export function getAuditLogPath(): string {

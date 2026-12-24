@@ -151,7 +151,21 @@ export class ToolRegistryImpl implements ToolRegistry {
 
     if (needsGate) {
       const policy = buildPolicy(context);
-      // Merge session category approvals into auto list for this decision
+      // chat_only disables the tool ring entirely: dangerous tools are
+      // blocked, not parked for confirmation (Stitch Loop P0-1 acceptance:
+      // a chat_only run must yield blocked_chat_only, never a bypass).
+      if (policy.approvalPolicy === 'chat_only') {
+        return {
+          success: false,
+          needsConfirmation: false,
+          error:
+            `blocked_chat_only: 当前为「仅对话」模式，工具「${name}」已被禁用。` +
+            ` 请在设置 → 执行与安全中调整安全级别。`,
+        };
+      }
+      // Merge session category approvals into auto list for this decision.
+      // These approvals are server-derived only (chat-session store /
+      // HITL pause); the client cannot supply them (see /api/agent route).
       const sessionCats = context?.sessionCategoryApprovals || [];
       if (sessionCats.length > 0) {
         const merged = new Set([
