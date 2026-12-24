@@ -1,5 +1,6 @@
 'use client';
 
+import { apiFetch } from '@/lib/client/api-fetch';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LoaderCircle, Send, Trash2 } from 'lucide-react';
 import type { CalendarAssistantResult } from '@/lib/learning/calendar-assistant';
@@ -177,7 +178,7 @@ export function CalendarCompanionChat({
       setFailedRequest(null);
 
       try {
-        const response = await fetch('/api/learning', {
+        const response = await apiFetch('/api/learning', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

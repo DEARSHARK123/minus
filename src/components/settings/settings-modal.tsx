@@ -1,5 +1,6 @@
 'use client';
 
+import { apiFetch } from '@/lib/client/api-fetch';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   X, RotateCcw, Save, Bot, User, Info, Check, Pencil, Trash2, Shield, Clock3,
@@ -211,7 +212,7 @@ function formatConfidence(c?: number): string {
 }
 
 async function fetchProviderStatus(providerId: string): Promise<ProviderStatus> {
-  const res = await fetch(`/api/settings/provider?providerId=${encodeURIComponent(providerId)}`);
+  const res = await apiFetch(`/api/settings/provider?providerId=${encodeURIComponent(providerId)}`);
   const json = await res.json();
   if (!json.success) throw new Error(json.error || 'Failed to load provider status');
   return json.data;
@@ -223,7 +224,7 @@ async function saveProviderConfig(payload: {
   baseUrl?: string;
   model?: string;
 }): Promise<ProviderStatus> {
-  const res = await fetch('/api/settings/provider', {
+  const res = await apiFetch('/api/settings/provider', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -234,7 +235,7 @@ async function saveProviderConfig(payload: {
 }
 
 async function memoryApi(action: string, payload?: Record<string, unknown>) {
-  const res = await fetch('/api/memory', {
+  const res = await apiFetch('/api/memory', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, payload }),
@@ -328,7 +329,7 @@ export function SettingsModal() {
       setSafetySaving(true);
       setSafetyMsg(null);
       try {
-        const res = await fetch('/api/settings/safety', {
+        const res = await apiFetch('/api/settings/safety', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -378,7 +379,7 @@ export function SettingsModal() {
       autonomyGrant: null,
     }));
     try {
-      await fetch('/api/settings/safety', {
+      await apiFetch('/api/settings/safety', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'revoke' }),
@@ -1477,7 +1478,7 @@ function DataStorageTab() {
     setBusy(true);
     setStatus({ kind: 'info', message: '正在整理本地数据包…' });
     try {
-      const response = await fetch('/api/settings/data');
+      const response = await apiFetch('/api/settings/data');
       const json = await response.json();
       if (!response.ok || !json.success) {
         throw new Error(json.error || '导出失败');
@@ -1614,7 +1615,7 @@ function DataStorageTab() {
         throw new Error('无法创建浏览器数据备份，恢复已取消');
       }
 
-      const response = await fetch('/api/settings/data', {
+      const response = await apiFetch('/api/settings/data', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'import', data: pendingImport.server }),
@@ -1652,7 +1653,7 @@ function DataStorageTab() {
       }
       if (rollbackToken) {
         try {
-          await fetch('/api/settings/data', {
+          await apiFetch('/api/settings/data', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ action: 'rollback', token: rollbackToken }),

@@ -77,16 +77,11 @@ import {
   shouldStartCalendarPlanning,
   snapshotFromCalendarPlanning,
 } from '@/lib/learning/calendar-chat-flow';
+import { apiFetch } from '@/lib/client/api-fetch';
 import { constraintsToPlanHints } from '@/lib/learning/planning-constraints';
 import type { PlanningConstraintKey } from '@/lib/learning/planning-constraints';
 import { gateArtifactsCopy } from '@/lib/ui/outbound-copy-gate';
 import { registerCalendarPlanningHandler } from '@/lib/chat/calendar-planning-bridge';
-
-type AutonomyCat =
-  | 'web_search'
-  | 'code_run'
-  | 'artifacts_write'
-  | 'package_install';
 
 /** Monotonic client message ids (avoids impure Date.now/Math.random in component body). */
 let clientMessageSeq = 0;
@@ -176,9 +171,9 @@ export function HomeChat() {
   /** Unified HITL card (resumeToken required for server resume path). */
   const [pendingHitl, setPendingHitl] = useState<PendingToolConfirm | null>(null);
   const [trustForNextDesktop, setTrustForNextDesktop] = useState(false);
-  const [sessionCategoryApprovals, setSessionCategoryApprovals] = useState<
-    AutonomyCat[]
-  >([]);
+  // NOTE: category approvals are server-side now (chat-session store,
+  // persisted on HITL approve_category). The client no longer tracks or
+  // sends them.
   const [safetyMenuOpen, setSafetyMenuOpen] = useState(false);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [providerReady, setProviderReady] = useState<boolean | null>(null);
@@ -253,7 +248,7 @@ export function HomeChat() {
       (!grant || Date.parse(grant.expiresAt) <= Date.now())
     ) {
       revokeAutonomy();
-      void fetch('/api/settings/safety', {
+      void apiFetch('/api/settings/safety', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'revoke' }),
@@ -345,7 +340,7 @@ export function HomeChat() {
     let cancelled = false;
     void (async () => {
       try {
-        const res = await fetch('/api/memory', {
+        const res = await apiFetch('/api/memory', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'get' }),
@@ -580,7 +575,7 @@ export function HomeChat() {
       const req = hitlInvalidateRequest(token);
       if (req.shouldCancel && req.body) {
         invalidatedHitlTokensRef.current.add(req.body.resumeToken);
-        void fetch('/api/agent', {
+        void apiFetch('/api/agent', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(req.body),
@@ -661,7 +656,7 @@ export function HomeChat() {
       return;
     }
 
-    void fetch('/api/memory', {
+    void apiFetch('/api/memory', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -736,7 +731,7 @@ export function HomeChat() {
     // Reuse turn opened by runUserTurn when streaming the same assistant.
     beginStreamGuard(assistantMessageId, { reuseIfSameAssistant: true });
 
-    const response = await fetch('/api/chat', {
+    const response = await apiFetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1079,19 +1074,13 @@ export function HomeChat() {
           timestamp: m.timestamp,
         }));
 
-      const wantsLocal =
-        opts?.trustConfirmed ||
-        trustForNextDesktop ||
-        settings.executionEnvironment === 'local' ||
-        settings.executionMode === 'trust' ||
-        settings.approvalPolicy === 'full_auto';
-      const requestedExecutionMode = wantsLocal ? 'trust' : 'sandbox';
-      const trustConfirmed =
-        opts?.trustConfirmed === true ||
-        trustForNextDesktop ||
-        settings.approvalPolicy === 'full_auto';
+      // Trust elevation is an intent, not a claim: the server starts the
+      // trust_elevation HITL pause and elevates only after the user
+      // confirms it. Policy fields are never sent (server-side only).
+      const requestTrustElevation =
+        opts?.trustConfirmed === true || trustForNextDesktop;
 
-      const response = await fetch('/api/agent', {
+      const response = await apiFetch('/api/agent', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1100,15 +1089,7 @@ export function HomeChat() {
           chatHistory: history,
           providerId: settings.providerId,
           chatId: activeConv?.id || 'home',
-          requestedExecutionMode,
-          trustConfirmed:
-            requestedExecutionMode === 'trust' ? trustConfirmed : false,
-          // Never conflate trust elevation with global dangerousConfirmed
-          dangerousConfirmed: false,
-          approvalPolicy: settings.approvalPolicy,
-          executionEnvironment: settings.executionEnvironment,
-          autonomyGrant: settings.autonomyGrant,
-          sessionCategoryApprovals,
+          requestTrustElevation,
         }),
         signal: ac.signal,
       });
@@ -1129,13 +1110,8 @@ export function HomeChat() {
     [
       beginStreamGuard,
       consumeAgentSse,
-      settings.executionMode,
-      settings.executionEnvironment,
-      settings.approvalPolicy,
-      settings.autonomyGrant,
       settings.providerId,
       trustForNextDesktop,
-      sessionCategoryApprovals,
     ],
   );
 
@@ -1151,25 +1127,8 @@ export function HomeChat() {
         return;
       }
 
-      if (decision.action === 'approve_category') {
-        // Mirror server session category for subsequent runs in this browser session
-        const tool = pending.toolName;
-        const params = pending.parameters || {};
-        let cat: AutonomyCat | null = null;
-        if (tool === 'web_search') cat = 'web_search';
-        else if (tool === 'code_executor' || tool === 'data_analyzer') cat = 'code_run';
-        else if (tool === 'file_manager') {
-          const action = params.action;
-          if (action === 'write' || action === 'delete') cat = 'artifacts_write';
-        }
-        // package_install often comes from yellow code_executor — keep code_run
-        if (pending.confirmReason === 'package_install') cat = 'package_install';
-        if (cat) {
-          setSessionCategoryApprovals((prev) =>
-            prev.includes(cat) ? prev : [...prev, cat],
-          );
-        }
-      }
+      // NOTE: approve_category is persisted server-side (chat-session store
+      // in resumeAgentLoop). The client does not mirror it anymore.
 
       if (decision.action === 'approve_once' || decision.action === 'approve_category') {
         if (pending.confirmReason === 'trust_elevation') {
@@ -1217,7 +1176,7 @@ export function HomeChat() {
 
       try {
         const activeConv = useChatStore.getState().getActiveConversation();
-        const response = await fetch('/api/agent', {
+        const response = await apiFetch('/api/agent', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1227,13 +1186,11 @@ export function HomeChat() {
               action: decision.action,
               answerText:
                 decision.action === 'answer' ? decision.answerText : undefined,
+              // Category is derived server-side from the pause state;
+              // the client never supplies one (see hitl.ts).
             },
             providerId: settings.providerId,
             chatId: activeConv?.id || 'home',
-            approvalPolicy: settings.approvalPolicy,
-            executionEnvironment: settings.executionEnvironment,
-            autonomyGrant: settings.autonomyGrant,
-            sessionCategoryApprovals,
           }),
           signal: ac.signal,
         });
@@ -1278,10 +1235,6 @@ export function HomeChat() {
       pendingHitl,
       safeUpdateMessage,
       settings.providerId,
-      settings.approvalPolicy,
-      settings.executionEnvironment,
-      settings.autonomyGrant,
-      sessionCategoryApprovals,
       consumeAgentSse,
       addMessage,
       confirmTrustElevation,
@@ -1322,7 +1275,7 @@ export function HomeChat() {
 
   const handleQuickDowngrade = () => {
     setSafetyLevel('supervised');
-    void fetch('/api/settings/safety', {
+    void apiFetch('/api/settings/safety', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1339,7 +1292,7 @@ export function HomeChat() {
 
   const handleQuickRevoke = () => {
     revokeAutonomy();
-    void fetch('/api/settings/safety', {
+    void apiFetch('/api/settings/safety', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'revoke' }),

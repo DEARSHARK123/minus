@@ -1,6 +1,9 @@
 /**
  * Server-authoritative execution & safety policy.
- * Client claims are advisory; grant + red lines are enforced here.
+ * Policy is derived ONLY from the server-side safety store (written by the
+ * authenticated settings UI) and, optionally, a server-held per-chat
+ * ceiling. Client-supplied policy fields are never accepted here — the
+ * /api/agent route strips and logs them before calling resolveEffectivePolicy.
  *
  * Pure types/helpers live in action-policy-core.ts (client-safe).
  * This module owns Node fs grant/audit persistence and resolveEffectivePolicy.
@@ -11,7 +14,6 @@ import path from 'path';
 import os from 'os';
 import {
   compactAuditFile,
-  clearAuditFile,
   redactAuditDetail,
 } from '@/lib/trust/audit-policy';
 
@@ -22,7 +24,6 @@ export type {
   AutonomyCategory,
   RedLineOp,
   AutonomyGrant,
-  ClientPolicyClaim,
   EffectivePolicy,
   SafetyAuditKind,
   SafetyAuditEntry,
@@ -34,6 +35,8 @@ export {
   RED_LINE_LABELS,
   CATEGORY_LABELS,
   POLICY_LABELS,
+  POLICY_RANK,
+  tightenPolicy,
   isApprovalPolicy,
   isExecutionEnvironment,
   isAutonomyCategory,
@@ -43,6 +46,7 @@ export {
   isGrantActive,
   categoryForTool,
   detectRedLines,
+  isCategoryApproved,
   mayAutoApproveTool,
   migrateFromExecutionMode,
   syncExecutionMode,
@@ -54,7 +58,6 @@ import type {
   ExecutionEnvironment,
   AutonomyCategory,
   AutonomyGrant,
-  ClientPolicyClaim,
   EffectivePolicy,
   SafetyAuditEntry,
 } from './action-policy-core';
@@ -63,6 +66,7 @@ import {
   isGrantActive,
   isGrantExpired,
   normalizeGrant,
+  tightenPolicy,
   RED_LINE_OPS,
 } from './action-policy-core';
 import { readUserConfigurationSync } from '@/lib/config/user-configuration';
@@ -189,16 +193,6 @@ export function writeSafetyAudit(
   }
 }
 
-export function clearSafetyAuditEntries(): void {
-  clearAuditFile(safetyAuditPath());
-  writeSafetyAudit({
-    kind: 'audit_cleared',
-    detail: '用户清理了安全审计日志。',
-    approvalPolicy: 'supervised',
-    executionEnvironment: 'sandbox',
-  });
-}
-
 export function readSafetyAuditEntries(limit = 50): SafetyAuditEntry[] {
   try {
     const p = safetyAuditPath();
@@ -223,26 +217,46 @@ export function readSafetyAuditEntries(limit = 50): SafetyAuditEntry[] {
 
 // ── Resolve effective policy ───────────────────────────────────────────────
 
+export interface ResolveEffectivePolicyOptions {
+  now?: Date;
+  serverStore?: StoredGrantFile;
+  /**
+   * Server-held per-chat ceiling (from the chat-session store). The effective
+   * policy is the MORE restrictive of the server policy and this ceiling —
+   * monotone tightening only. Never supplied by the client.
+   */
+  chatCeiling?: ApprovalPolicy;
+}
+
 /**
- * Resolve server-effective policy from client claim + persisted server grant.
- * Client cannot forge full_auto / bounded_auto without a valid non-expired server grant.
+ * Resolve server-effective policy. Inputs are server-side only:
+ * the persisted safety store (written by the authenticated settings UI)
+ * plus an optional server-held per-chat ceiling.
+ *
+ * There is intentionally no client-claim parameter anymore (Stitch Loop
+ * P0-1): approvalPolicy / executionEnvironment / autonomyGrant /
+ * trustConfirmed / dangerousConfirmed / sessionCategoryApprovals sent by a
+ * client are stripped by the route and never reach this function.
+ *
+ * dangerousConfirmed is true only while a valid server grant auto-approves
+ * categories (bounded_auto / full_auto). In supervised mode it is always
+ * false here; a dangerous tool runs only after a server-side HITL approval
+ * (resumeToken pause), which the loop applies per-call.
  */
 export function resolveEffectivePolicy(
-  claim: ClientPolicyClaim,
-  now: Date = new Date(),
-  serverStore?: StoredGrantFile,
+  opts: ResolveEffectivePolicyOptions = {},
 ): EffectivePolicy {
-  const store = serverStore ?? readServerSafetyStore();
+  const now = opts.now ?? new Date();
+  const store = opts.serverStore ?? readServerSafetyStore();
   const redLines = [...RED_LINE_OPS];
 
-  // Start from server store as authority for elevated policies
   let approvalPolicy: ApprovalPolicy = store.approvalPolicy;
   let executionEnvironment: ExecutionEnvironment = store.executionEnvironment;
   let grant = isGrantActive(store.grant, now) ? store.grant : null;
   let downgradeReason: string | undefined;
 
-  // Expired server grant → force downgrade on disk side-effect is caller's job;
-  // here we only resolve in-memory.
+  // Expired server grant → force downgrade (in-memory only; the caller
+  // persists the downgrade through the settings store when appropriate).
   if (store.grant && isGrantExpired(store.grant, now)) {
     if (
       store.approvalPolicy === 'bounded_auto' ||
@@ -261,66 +275,8 @@ export function resolveEffectivePolicy(
     }
   }
 
-  // Client may request chat_only or supervised freely (downgrade always ok)
-  const clientPolicy = isApprovalPolicy(claim.approvalPolicy)
-    ? claim.approvalPolicy
-    : undefined;
-
-  if (clientPolicy === 'chat_only') {
-    approvalPolicy = 'chat_only';
-    executionEnvironment = 'sandbox';
-    grant = null;
-  } else if (clientPolicy === 'supervised') {
-    // Explicit supervised request — allow (user downgrade)
-    approvalPolicy = 'supervised';
-    // Keep env from claim if sandbox/local but local only with trust confirm path
-    if (claim.executionEnvironment === 'local' && claim.trustConfirmed === true) {
-      executionEnvironment = 'local';
-    } else if (claim.requestedExecutionMode === 'trust' && claim.trustConfirmed === true) {
-      executionEnvironment = 'local';
-    } else {
-      executionEnvironment = 'sandbox';
-    }
-    grant = null;
-  } else if (clientPolicy === 'bounded_auto' || clientPolicy === 'full_auto') {
-    // Elevation requires valid server grant
-    if (!isGrantActive(store.grant, now)) {
-      approvalPolicy = 'supervised';
-      executionEnvironment = 'sandbox';
-      grant = null;
-      downgradeReason =
-        '客户端声称自主模式但服务端无有效授权，已拒绝并降级为监督模式';
-      writeSafetyAudit({
-        kind: 'forge_rejected',
-        detail: downgradeReason,
-        approvalPolicy: 'supervised',
-      });
-    } else {
-      // Trust server store for elevated mode (ignore client forging different categories)
-      approvalPolicy = store.approvalPolicy;
-      // full_auto requires local; bounded stays sandbox unless store says local
-      if (store.approvalPolicy === 'full_auto') {
-        executionEnvironment = 'local';
-      } else {
-        executionEnvironment =
-          store.executionEnvironment === 'local' ? 'local' : 'sandbox';
-      }
-      grant = store.grant;
-    }
-  } else {
-    // No client policy: use server store (already loaded), map legacy trust
-    if (!clientPolicy) {
-      if (
-        claim.requestedExecutionMode === 'trust' &&
-        claim.trustConfirmed === true &&
-        approvalPolicy === 'supervised'
-      ) {
-        executionEnvironment = 'local';
-      }
-    }
-  }
-
-  // If store still says elevated but grant missing after resolve
+  // Elevated policy without an active grant is impossible from the store
+  // alone, but guard anyway: never auto-approve without a live grant.
   if (
     (approvalPolicy === 'bounded_auto' || approvalPolicy === 'full_auto') &&
     !isGrantActive(grant, now)
@@ -330,6 +286,22 @@ export function resolveEffectivePolicy(
     grant = null;
     if (!downgradeReason) {
       downgradeReason = '自主授权无效，已降级为监督模式';
+    }
+  }
+
+  // Monotone tightening: a per-chat ceiling may only restrict further.
+  if (opts.chatCeiling) {
+    const tightened = tightenPolicy(approvalPolicy, opts.chatCeiling);
+    if (tightened !== approvalPolicy) {
+      approvalPolicy = tightened;
+      if (approvalPolicy === 'chat_only') {
+        executionEnvironment = 'sandbox';
+        grant = null;
+      } else if (approvalPolicy === 'supervised') {
+        grant = null;
+        executionEnvironment = 'sandbox';
+      }
+      downgradeReason = `本会话安全上限为 ${approvalPolicy}，已收紧`;
     }
   }
 
@@ -343,20 +315,13 @@ export function resolveEffectivePolicy(
     autoApprovedCategories = [...(grant!.allowedCategories)];
   }
 
-  // User explicit HITL confirm for this run (supervised / residual)
-  const userDangerous = claim.dangerousConfirmed === true;
-
-  // Global dangerousConfirmed when supervised user confirmed OR any auto category active
+  // Server-derived only: true while a live grant auto-approves categories.
   const dangerousConfirmed =
-    userDangerous ||
-    (autoApprovedCategories.length > 0 &&
-      (approvalPolicy === 'bounded_auto' || approvalPolicy === 'full_auto'));
+    autoApprovedCategories.length > 0 &&
+    (approvalPolicy === 'bounded_auto' || approvalPolicy === 'full_auto');
 
   const executionMode: 'sandbox' | 'trust' =
     executionEnvironment === 'local' ? 'trust' : 'sandbox';
-
-  // Only audit meaningful security events (forge/expire already written above).
-  // Routine resolves are intentionally silent to avoid audit spam.
 
   return {
     approvalPolicy,

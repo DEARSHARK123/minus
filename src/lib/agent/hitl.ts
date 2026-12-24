@@ -3,6 +3,7 @@
  * Server persists pause state; client resumes a single tool call (no full re-run).
  */
 
+import crypto from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -303,8 +304,38 @@ function pauseFile(token: string): string {
   return path.join(pauseDir(), `${safe}.json`);
 }
 
+/**
+ * Unpredictable single-use resume token. The old implementation used
+ * Date.now() + Math.random() — guessable enough to brute-force a pause
+ * within its 30-minute TTL. crypto.randomBytes(24) gives 192 bits.
+ * Tokens are single-use: resumeAgentLoop deletes the pause immediately
+ * after loading it, so a replayed token finds nothing.
+ */
 export function createResumeToken(): string {
-  return `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  return `rt_${crypto.randomBytes(24).toString('hex')}`;
+}
+
+/**
+ * Derive the approval category for a resume decision from the SERVER-held
+ * pause state (tool name + parameters), never from the client's claim.
+ * If the client supplied a different category, it is ignored and the
+ * derived one is returned; the caller audits the mismatch.
+ */
+export function deriveApprovalCategory(
+  pause: HitlPauseState,
+  claimedCategory?: AutonomyCategory,
+): AutonomyCategory | null {
+  const derived = categoryForTool(pause.toolName, pause.parameters);
+  if (claimedCategory && claimedCategory !== derived) {
+    writeSafetyAudit({
+      kind: 'forge_rejected',
+      detail:
+        `恢复时客户端声称类别 ${claimedCategory}，与服务端派生类别 ` +
+        `${derived ?? '无'} 不一致，已忽略客户端声称值（工具 ${pause.toolName}）`,
+      approvalPolicy: pause.approvalPolicy,
+    });
+  }
+  return derived;
 }
 
 export function savePauseState(state: HitlPauseState): void {

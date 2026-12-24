@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { guardApiRequest } from '@/lib/security/api-guard';
 import { z } from 'zod';
 import {
   LearningDataError,
@@ -204,6 +205,8 @@ function parseProactiveTrigger(payload: Record<string, unknown>): import('@/lib/
 const engine = new SessionEngine();
 
 export async function POST(request: NextRequest): Promise<NextResponse<ApiResponse>> {
+  const guardResponse = guardApiRequest<ApiResponse>(request);
+  if (guardResponse) return guardResponse;
   let body: unknown;
   try {
     body = await request.json();

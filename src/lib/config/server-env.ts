@@ -7,6 +7,7 @@ import {
   writeProviderSecret,
   type ProviderSecretEntry,
 } from './provider-secrets';
+import { validateProviderBaseUrlSync } from '@/lib/security/provider-url';
 
 function getProviderEnvKeys(): Record<string, { apiKey: string; baseUrl?: string; model?: string }> {
   return {
@@ -68,9 +69,31 @@ function mergeProviderConfig(providerId: string): {
     );
   }
   const file = readProviderSecretsSync()[providerId] || {};
+  // Defense in depth: a stored baseUrl that fails the sync checks (wrong
+  // scheme, off-allowlist host, literal IP) is ignored in favor of the
+  // env/default URL. Save-time validation (writeProviderSecret) is the
+  // enforcement point; this guards pre-existing or hand-edited files.
+  let baseUrl = env.baseUrl || '';
+  if (file.baseUrl && file.baseUrl.trim()) {
+    const check = validateProviderBaseUrlSync(file.baseUrl.trim(), providerId);
+    if (check.ok) {
+      baseUrl = file.baseUrl.trim();
+    } else {
+      console.warn(
+        `[security] Ignoring stored baseUrl for "${providerId}": ${check.error}`,
+      );
+    }
+  }
+  // Fail closed on the winning URL (covers a bad admin-set env baseUrl).
+  const finalCheck = validateProviderBaseUrlSync(baseUrl, providerId);
+  if (!finalCheck.ok) {
+    throw new Error(
+      `Invalid baseUrl for "${providerId}": ${finalCheck.error}`,
+    );
+  }
   return {
     apiKey: (file.apiKey && file.apiKey.trim()) || env.apiKey || '',
-    baseUrl: (file.baseUrl && file.baseUrl.trim()) || env.baseUrl || '',
+    baseUrl,
     model: (file.model && file.model.trim()) || env.model || '',
   };
 }

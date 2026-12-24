@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import type { Viewport } from "next";
 import "./globals.css";
 import { ThemeProvider } from "@/components/providers/theme-provider";
+import { AuthGate } from "@/components/auth-gate";
 
 export const metadata: Metadata = {
   title: { default: "Minus", template: "%s · Minus" },
@@ -20,6 +21,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
     <html lang="zh-CN" className="h-full antialiased">
       <body className="min-h-full flex flex-col">
         <ThemeProvider>{children}</ThemeProvider>
+        <AuthGate />
       </body>
     </html>
   );

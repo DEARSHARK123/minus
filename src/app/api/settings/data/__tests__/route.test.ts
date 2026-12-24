@@ -11,6 +11,16 @@ import {
 } from '@/lib/memory/learner-memory';
 import { GET, POST } from '../route';
 
+process.env.MINUS_API_TOKEN = 'test-token'; // API guard: handlers require auth
+
+function authed(url: string, method = 'GET', body?: unknown): NextRequest {
+  return new NextRequest(url, {
+    method,
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer test-token' },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+}
+
 describe('settings data backup route', () => {
   let tempDir: string;
   let previousLearningPath: string | undefined;
@@ -43,7 +53,7 @@ describe('settings data backup route', () => {
   });
 
   it('exports and restores validated server-owned data', async () => {
-    const exportedResponse = await GET();
+    const exportedResponse = await GET(authed('http://localhost/api/settings/data'));
     expect(exportedResponse.status).toBe(200);
     const exported = await exportedResponse.json();
     expect(exported.success).toBe(true);
@@ -58,11 +68,7 @@ describe('settings data backup route', () => {
       },
     };
     const importResponse = await POST(
-      new NextRequest('http://localhost/api/settings/data', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'import', data: nextPackage }),
-      }),
+      authed('http://localhost/api/settings/data', 'POST', { action: 'import', data: nextPackage }),
     );
     expect(importResponse.status).toBe(200);
     const imported = await importResponse.json();
@@ -72,13 +78,9 @@ describe('settings data backup route', () => {
     expect((await new LearningRepository().load()).version).toBe(2);
 
     const rollbackResponse = await POST(
-      new NextRequest('http://localhost/api/settings/data', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'rollback',
-          token: imported.data.rollbackToken,
-        }),
+      authed('http://localhost/api/settings/data', 'POST', {
+        action: 'rollback',
+        token: imported.data.rollbackToken,
       }),
     );
     expect(rollbackResponse.status).toBe(200);
@@ -87,13 +89,9 @@ describe('settings data backup route', () => {
 
   it('rejects unsupported packages before writing', async () => {
     const response = await POST(
-      new NextRequest('http://localhost/api/settings/data', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'import',
-          data: { schemaVersion: 99, learning: {}, memory: {} },
-        }),
+      authed('http://localhost/api/settings/data', 'POST', {
+        action: 'import',
+        data: { schemaVersion: 99, learning: {}, memory: {} },
       }),
     );
     expect(response.status).toBe(400);

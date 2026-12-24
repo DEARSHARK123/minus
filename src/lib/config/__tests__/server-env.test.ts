@@ -32,14 +32,17 @@ describe('maskApiKey', () => {
 describe('resolveProviderConfig', () => {
   it('should use server-side key only', async () => {
     process.env.OPENAI_API_KEY = 'sk-server-key-12345678';
-    process.env.OPENAI_BASE_URL = 'https://custom.openai.com/v1';
+    // P0 SSRF: only allowlisted provider hosts are accepted; a custom host
+    // must be added via MINUS_ALLOWED_PROVIDER_HOSTS, so the fixture uses
+    // the default allowlisted host.
+    process.env.OPENAI_BASE_URL = 'https://api.openai.com/v1';
     process.env.OPENAI_MODEL = 'gpt-4o';
 
     const { resolveProviderConfig } = await import('../server-env');
     const result = resolveProviderConfig('openai');
 
     expect(result.apiKey).toBe('sk-server-key-12345678');
-    expect(result.baseUrl).toBe('https://custom.openai.com/v1');
+    expect(result.baseUrl).toBe('https://api.openai.com/v1');
     expect(result.model).toBe('gpt-4o');
     expect(result.source).toBe('server');
   });
@@ -122,7 +125,8 @@ describe('getProviderStatus', () => {
   it('returns status for the selected configured provider', async () => {
     process.env.OPENAI_API_KEY = 'sk-status-12345678';
     process.env.OPENAI_MODEL = 'gpt-4o';
-    process.env.OPENAI_BASE_URL = 'https://openai.example.com/v1';
+    // P0 SSRF: only allowlisted provider hosts are accepted (see above).
+    process.env.OPENAI_BASE_URL = 'https://api.openai.com/v1';
 
     const { getProviderStatus } = await import('../server-env');
     const status = getProviderStatus('openai');
@@ -131,7 +135,7 @@ describe('getProviderStatus', () => {
     expect(status.hasKey).toBe(true);
     expect(status.maskedKey).toBe('sk-s****5678');
     expect(status.model).toBe('gpt-4o');
-    expect(status.baseUrl).toBe('https://openai.example.com/v1');
+    expect(status.baseUrl).toBe('https://api.openai.com/v1');
     expect(status.configuredProviders).toEqual(['openai']);
   });
 

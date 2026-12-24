@@ -1,3 +1,4 @@
+import { apiFetch } from '@/lib/client/api-fetch';
 import { create } from 'zustand';
 import { useSettingsStore } from '@/store/settings-store';
 import type {
@@ -483,7 +484,7 @@ export const useLearnFlowStore = create<LearnFlowStore>((set, get) => {
       const expectedGeneration = slice.requestGeneration;
 
       try {
-        const res = await fetch('/api/agents/run', {
+        const res = await apiFetch('/api/agents/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

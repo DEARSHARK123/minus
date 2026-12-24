@@ -4,10 +4,13 @@ import {
   listSupportedProviders,
   writeProviderSecret,
 } from '@/lib/config/server-env';
+import { guardApiRequest } from '@/lib/security/api-guard';
 
 export const runtime = 'nodejs';
 
 export async function GET(request: NextRequest): Promise<Response> {
+  const guardResponse = guardApiRequest(request);
+  if (guardResponse) return guardResponse;
   const providerId = request.nextUrl.searchParams.get('providerId') || 'openai';
   try {
     const status = getProviderStatus(providerId);
@@ -30,6 +33,8 @@ export async function GET(request: NextRequest): Promise<Response> {
 }
 
 export async function POST(request: NextRequest): Promise<Response> {
+  const guardResponse = guardApiRequest(request);
+  if (guardResponse) return guardResponse;
   let body: {
     providerId?: string;
     apiKey?: string;
@@ -56,12 +61,13 @@ export async function POST(request: NextRequest): Promise<Response> {
     const status = getProviderStatus(providerId);
     return NextResponse.json({ success: true, data: status });
   } catch (error) {
+    // baseUrl validation failures are client errors (400); anything else 500.
+    const message = error instanceof Error ? error.message : 'Failed to save provider';
+    const isValidation =
+      /baseUrl|allowlist|SSRF|resolve/i.test(message);
     return NextResponse.json(
-      {
-        success: false,
-        error: error instanceof Error ? error.message : 'Failed to save provider',
-      },
-      { status: 500 },
+      { success: false, error: message },
+      { status: isValidation ? 400 : 500 },
     );
   }
 }

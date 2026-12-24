@@ -9,6 +9,7 @@
  *
  * @deprecated Never re-link as production Home.
  */
+import { apiFetch } from '@/lib/client/api-fetch';
 import { useMemo, useCallback, useEffect, useRef } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { ChatMessages } from '../chat/chat-messages';
@@ -123,7 +124,7 @@ export function MainPanel() {
       const { settings } = store;
 
       // Do not send apiKey/baseUrl/workspacePath/executionMode — server env only.
-      const response = await fetch('/api/agent', {
+      const response = await apiFetch('/api/agent', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

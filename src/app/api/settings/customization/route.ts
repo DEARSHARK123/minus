@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { guardApiRequest } from '@/lib/security/api-guard';
 import {
   deleteAutomation,
   listEffectivePlaybooks,
@@ -24,11 +25,15 @@ function payload() {
   };
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const guardResponse = guardApiRequest(request);
+  if (guardResponse) return guardResponse;
   return NextResponse.json({ success: true, data: payload() });
 }
 
 export async function POST(request: NextRequest) {
+  const guardResponse = guardApiRequest(request);
+  if (guardResponse) return guardResponse;
   try {
     const body = (await request.json()) as {
       action?: string;

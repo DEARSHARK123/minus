@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { guardApiRequest } from '@/lib/security/api-guard';
 import { runOrchestrator } from '@/lib/agents/orchestrator';
 import type { OrchestratorRequest, OrchestratorResult } from '@/lib/agents/types';
 import {
@@ -28,6 +29,8 @@ function sanitizeOrchestratorForClient(
 }
 
 export async function POST(request: NextRequest): Promise<Response> {
+  const guardResponse = guardApiRequest(request);
+  if (guardResponse) return guardResponse;
   let body: OrchestratorRequest;
   try {
     body = (await request.json()) as OrchestratorRequest;

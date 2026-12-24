@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { guardApiRequest } from '@/lib/security/api-guard';
 import {
   ChatThreadsRepository,
   chatThreadsRepository,
@@ -27,6 +28,8 @@ function fail(error: string, status = 400, details?: unknown): NextResponse {
 }
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
+  const guardResponse = guardApiRequest(request);
+  if (guardResponse) return guardResponse;
   const { searchParams } = new URL(request.url);
   const id = searchParams.get('id');
   const repo = getRepo();
@@ -52,6 +55,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 }
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
+  const guardResponse = guardApiRequest(request);
+  if (guardResponse) return guardResponse;
   let body: { thread?: ChatThread };
   try {
     body = await request.json();
@@ -79,6 +84,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 }
 
 export async function DELETE(request: NextRequest): Promise<NextResponse> {
+  const guardResponse = guardApiRequest(request);
+  if (guardResponse) return guardResponse;
   const { searchParams } = new URL(request.url);
   const id = searchParams.get('id');
   if (!id) {

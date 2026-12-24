@@ -7,22 +7,25 @@ import {
   readServerSafetyStore,
   writeServerSafetyStore,
   revokeServerGrant,
-  clearSafetyAuditEntries,
   readSafetyAuditEntries,
   type ApprovalPolicy,
   type ExecutionEnvironment,
   type AutonomyGrant,
 } from '@/lib/agent/action-policy';
-import { clearAuditEntries, readAuditEntries } from '@/lib/trust/audit-logger';
+import { readAuditEntries } from '@/lib/trust/audit-logger';
 import { readUserConfigurationSync } from '@/lib/config/user-configuration';
+import { guardApiRequest } from '@/lib/security/api-guard';
 
 export const runtime = 'nodejs';
 
 /**
  * GET — current server safety store + recent audit (safety + trust).
  * POST — save grant / policy, or revoke.
+ * Audit logs are append-only: there is no API to clear them (Stitch Loop P0-2).
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const guardResponse = guardApiRequest(request);
+  if (guardResponse) return guardResponse;
   const store = readServerSafetyStore();
   const safetyAudit = readSafetyAuditEntries(30);
   const trustAudit = readAuditEntries(20).map((e) => ({
@@ -46,6 +49,8 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const guardResponse = guardApiRequest(request);
+  if (guardResponse) return guardResponse;
   let body: {
     action?: 'save' | 'revoke' | 'clearAudit';
     approvalPolicy?: ApprovalPolicy;
@@ -62,13 +67,21 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const action = body.action === 'revoke' ? 'revoke' : 'save';
-
+  // Audit logs are append-only (Stitch Loop P0-2). The old clearAudit
+  // action let any API caller wipe the evidence trail; it is gone.
   if (body.action === 'clearAudit') {
-    clearSafetyAuditEntries();
-    clearAuditEntries();
-    return NextResponse.json({ success: true, data: { cleared: true } });
+    return NextResponse.json(
+      {
+        success: false,
+        error:
+          'Audit logs are append-only and cannot be cleared via the API. ' +
+          'Retention is governed by the audit policy (retentionDays / maxFileBytes).',
+      },
+      { status: 410 },
+    );
   }
+
+  const action = body.action === 'revoke' ? 'revoke' : 'save';
 
   if (action === 'revoke') {
     const store = revokeServerGrant();

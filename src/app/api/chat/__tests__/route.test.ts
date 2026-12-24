@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest } from 'next/server';
 
+process.env.MINUS_API_TOKEN = 'test-token'; // API guard: handlers require auth
+
+
 function sseChunk(payload: unknown): string {
   return `data: ${JSON.stringify(payload)}\n\n`;
 }
@@ -31,7 +34,7 @@ function createSseResponse(chunks: string[]): Response {
 function post(body: unknown): NextRequest {
   return new NextRequest('http://localhost/api/chat', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer test-token' },
     body: JSON.stringify(body),
   });
 }

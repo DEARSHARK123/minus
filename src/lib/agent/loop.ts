@@ -12,6 +12,7 @@ import {
   savePauseState,
   loadPauseState,
   deletePauseState,
+  deriveApprovalCategory,
   writeHitlAudit,
   denyToolResultContent,
   answerToolResultContent,
@@ -23,6 +24,7 @@ import {
   type SerializedLlmMessage,
 } from './hitl';
 import { categoryForTool, type AutonomyCategory } from './action-policy';
+import { addChatCategoryApproval } from './chat-session';
 
 export interface AgentLoopConfig {
   maxSteps: number;
@@ -863,6 +865,12 @@ export async function resumeAgentLoop(
     };
   }
 
+  // Single-use resume token: invalidate immediately after loading, before
+  // any tool runs, so a replayed or concurrent second resume finds nothing.
+  // The in-memory `pause` snapshot below is all the resume needs; a further
+  // HITL pause creates a fresh token via buildPauseState.
+  deletePauseState(resumeToken);
+
   if (decision.action === 'cancel') {
     writeHitlAudit({
       kind: 'hitl_cancel',
@@ -916,11 +924,14 @@ export async function resumeAgentLoop(
   }
 
   if (decision.action === 'approve_category') {
-    const cat =
-      decision.category ||
-      categoryForTool(pause.toolName, pause.parameters);
+    // Category is derived from the server-held pause (tool + parameters);
+    // a client-supplied category that disagrees is ignored (audited inside).
+    const cat = deriveApprovalCategory(pause, decision.category);
     if (cat && !sessionCats.includes(cat)) {
       sessionCats.push(cat);
+      // Persist server-side so the category stays approved for this chat
+      // without the client re-asserting it on later calls.
+      addChatCategoryApproval(pause.chatId, cat);
     }
     writeHitlAudit({
       kind: 'hitl_confirm',
